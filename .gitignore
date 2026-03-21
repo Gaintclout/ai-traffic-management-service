@@ -1,0 +1,67 @@
+# 🔹 Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 🔹 Virtual Environment
+venv/
+.env/
+.venv/
+
+# 🔹 Environment variables
+.env
+.env.*
+*.env
+
+# 🔹 Logs
+*.log
+
+# 🔹 Database
+*.db
+*.sqlite3
+
+# 🔹 Bytecode / compiled
+*.so
+
+# 🔹 Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# 🔹 Testing
+.coverage
+htmlcov/
+.pytest_cache/
+
+# 🔹 Migrations (optional - keep if you want version control)
+# migrations/versions/*.py
+
+# 🔹 IDEs / Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 🔹 OS files
+.DS_Store
+Thumbs.db
+
+# 🔹 Jupyter Notebook
+.ipynb_checkpoints/
+
+# 🔹 FastAPI / Flask specific
+instance/
+.webassets-cache
+
+# 🔹 ML / Data files (optional)
+*.h5
+*.pt
+*.pth
+*.onnx
+*.pkl
+*.joblib
+
+# 🔹 Temporary files
+*.tmp
+*.bak
