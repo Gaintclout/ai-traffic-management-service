@@ -1,7 +1,7 @@
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy import text
-from app.core.config import settings
+from core.config import settings
 import structlog
 
 logger = structlog.get_logger()
@@ -62,7 +62,7 @@ async def verify_schema() -> None:
     """
     Called at application startup.
     Raises RuntimeError if any required table or view is missing.
-    This forces developers to run the setup script before starting the app.
+    This forces developers to run the setup script before starting the 
     """
     logger.info("Verifying database schema...")
     async with engine.connect() as conn:
