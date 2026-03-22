@@ -146,7 +146,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-add_middleware(
+app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],     # tighten in production
     allow_credentials=True,
@@ -155,15 +155,15 @@ add_middleware(
 )
 
 # ── Routers ───────────────────────────────────────────────
-include_router(junctions_router)
-include_router(detections_router)
-include_router(decisions_router)
-include_router(incidents_router)
-include_router(emergency_router)
+app.include_router(junctions_router)
+app.include_router(detections_router)
+app.include_router(decisions_router)
+app.include_router(incidents_router)
+app.include_router(emergency_router)
 
 
 # ── Health check ──────────────────────────────────────────
-@get("/health", tags=["System"])
+@app.get("/health", tags=["System"])
 async def health(db: AsyncSession = Depends(get_db)):
     """
     Health check used by Docker / Kubernetes liveness probes.
@@ -193,7 +193,7 @@ async def health(db: AsyncSession = Depends(get_db)):
     }
 
 
-@get("/", tags=["System"])
+@app.get("/", tags=["System"])
 async def root():
     return {
         "service": "Smart Traffic Management System",
@@ -203,7 +203,7 @@ async def root():
 
 
 # ── WebSocket: live dashboard feed ────────────────────────
-@websocket("/ws/{junction_id}")
+@app.websocket("/ws/{junction_id}")
 async def websocket_feed(junction_id: str, websocket: WebSocket):
     """
     Connect to receive live decision updates for a junction.

@@ -91,9 +91,13 @@ async def verify_schema() -> None:
         # Check continuous aggregate view
         result = await conn.execute(
             text("""
-                SELECT view_name
+                SELECT table_name AS object_name
                 FROM information_schema.views
                 WHERE table_schema = 'public'
+                UNION
+                SELECT matviewname AS object_name
+                FROM pg_matviews
+                WHERE schemaname = 'public'
             """)
         )
         existing_views = {row[0] for row in result.fetchall()}

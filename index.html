@@ -521,6 +521,7 @@ let mode = 'junction';
 const DIRS = ['NORTH','SOUTH','EAST','WEST'];
 const PCU_WEIGHTS = { '2w':0.5, '3w':0.75, 'car':1.0, 'hcv':2.5, 'em':0 };
 const MAX_POINTS  = 60;
+const VEHICLE_KEYS = ['2w','3w','car','hcv'];
 
 const state = {
   cycle: 0,
@@ -660,12 +661,31 @@ function tickJunction(){
   // Simulate vehicle detections
   DIRS.forEach(d => {
     const prev = state.lanes[d].counts;
-    const incoming = state.currentPhase === DIRS.indexOf(d);
-    const base = incoming ? 0.3 : 1;
-    prev['2w']  = Math.max(0, prev['2w']  + randInt(-2,4)*base + randInt(0,3));
-    prev['3w']  = Math.max(0, prev['3w']  + randInt(-1,3)*base + randInt(0,2));
-    prev['car'] = Math.max(0, prev['car'] + randInt(-1,4)*base + randInt(0,2));
-    prev['hcv'] = Math.max(0, prev['hcv'] + randInt(-1,2)*base + randInt(0,1));
+    const isGreen = state.currentPhase === DIRS.indexOf(d);
+    const arrivals = {
+      '2w': randInt(0,3),
+      '3w': randInt(0,2),
+      'car': randInt(0,2),
+      'hcv': randInt(0,1),
+    };
+    const dischargeBase = isGreen ? 0.9 : 0.08;
+
+    VEHICLE_KEYS.forEach(k => {
+      const queued = prev[k];
+      const incoming = arrivals[k];
+      const discharge = Math.min(
+        queued + incoming,
+        Math.round(queued * dischargeBase + incoming * (isGreen ? 1.2 : 0))
+      );
+      prev[k] = Math.max(0, queued + incoming - discharge);
+    });
+
+    if(isGreen){
+      prev['2w'] = Math.min(prev['2w'], randInt(0,2));
+      prev['3w'] = Math.min(prev['3w'], randInt(0,1));
+      prev['car'] = Math.min(prev['car'], randInt(0,1));
+      prev['hcv'] = Math.min(prev['hcv'], randInt(0,1));
+    }
 
     // PCU calc
     state.lanes[d].pcu = Math.max(0,

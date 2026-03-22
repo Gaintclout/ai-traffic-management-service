@@ -65,7 +65,7 @@ async def get_lane_pcu(db: AsyncSession, junction_id: str) -> list[dict]:
                 MAX(vc.congestion_score)             AS congestion
             FROM cameras c
             LEFT JOIN vehicle_counts vc
-                   ON vc.camera_id = vc.camera_id
+                   ON vc.camera_id = c.id
                   AND vc.bucket >= NOW() - INTERVAL '30 seconds'
                   AND vc.junction_id = :jid
             WHERE c.junction_id = :jid AND c.active = TRUE
