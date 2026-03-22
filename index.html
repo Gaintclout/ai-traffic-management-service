@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Smart Traffic — Live Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<style>
+  :root {
+    --bg: #0d0f14;
+    --bg2: #141720;
+    --bg3: #1c2030;
+    --border: rgba(255,255,255,0.07);
+    --border2: rgba(255,255,255,0.13);
+    --text: #e8eaf0;
+    --text2: #8a8fa8;
+    --text3: #555b70;
+    --green: #22d496;
+    --green-dim: rgba(34,212,150,0.12);
+    --amber: #f5a623;
+    --amber-dim: rgba(245,166,35,0.12);
+    --red: #e85d5d;
+    --red-dim: rgba(232,93,93,0.12);
+    --blue: #4f9cf9;
+    --blue-dim: rgba(79,156,249,0.1);
+    --purple: #a78bfa;
+    --radius: 10px;
+    --font: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 12px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ── TOP NAV ── */
+  .nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    position: sticky; top: 0; z-index: 100;
+  }
+  .nav-left { display: flex; align-items: center; gap: 12px; }
+  .logo { font-size: 13px; font-weight: 700; letter-spacing: .04em; color: var(--text); }
+  .logo span { color: var(--green); }
+  .badge-live {
+    display: flex; align-items: center; gap: 5px;
+    background: var(--green-dim); border: 1px solid rgba(34,212,150,0.25);
+    border-radius: 4px; padding: 3px 8px; font-size: 10px;
+    color: var(--green); letter-spacing: .06em; font-weight: 600;
+  }
+  .badge-live::before {
+    content: ''; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--green); animation: pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.5;transform:scale(.8)} }
+  .nav-right { display: flex; align-items: center; gap: 16px; }
+  .clock { color: var(--text2); font-size: 11px; letter-spacing: .04em; }
+  .scenario-toggle {
+    display: flex; gap: 2px; background: var(--bg3);
+    border: 1px solid var(--border); border-radius: 6px; padding: 3px;
+  }
+  .scenario-btn {
+    padding: 4px 12px; border-radius: 4px; border: none; cursor: pointer;
+    font-family: var(--font); font-size: 10px; letter-spacing: .04em;
+    color: var(--text2); background: transparent; transition: all .15s;
+  }
+  .scenario-btn.active {
+    background: var(--bg2); color: var(--text);
+    border: 1px solid var(--border2);
+  }
+
+  /* ── LAYOUT ── */
+  .main { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+
+  /* ── METRIC CARDS ── */
+  .metrics-row { display: grid; grid-template-columns: repeat(4,1fr); gap: 12px; }
+  @media(max-width:900px){ .metrics-row { grid-template-columns: repeat(2,1fr); } }
+  .metric-card {
+    background: var(--bg2); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 6px;
+    position: relative; overflow: hidden;
+    transition: border-color .2s;
+  }
+  .metric-card:hover { border-color: var(--border2); }
+  .metric-card .accent-bar {
+    position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  }
+  .metric-card .label {
+    font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--text3); font-weight: 600;
+  }
+  .metric-card .value {
+    font-size: 26px; font-weight: 700; line-height: 1; color: var(--text);
+    transition: color .3s;
+  }
+  .metric-card .sub {
+    font-size: 10px; color: var(--text2);
+  }
+  .metric-card .delta {
+    font-size: 10px; padding: 2px 6px; border-radius: 3px;
+    display: inline-block; width: fit-content;
+  }
+  .delta.up { background: var(--green-dim); color: var(--green); }
+  .delta.down { background: var(--red-dim); color: var(--red); }
+  .delta.neutral { background: var(--blue-dim); color: var(--blue); }
+
+  /* ── PHASE INDICATOR (junction) ── */
+  .phase-row { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  @media(max-width:900px){ .phase-row { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--bg2); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 16px;
+  }
+  .panel-header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .panel-title { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text2); font-weight: 600; }
+  .panel-sub { font-size: 10px; color: var(--text3); }
+
+  /* Signal phases */
+  .phases-grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; }
+  .phase-box {
+    border-radius: 8px; border: 1px solid var(--border);
+    padding: 10px 8px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    transition: all .3s;
+  }
+  .phase-box.active-green {
+    background: rgba(34,212,150,0.08);
+    border-color: rgba(34,212,150,0.35);
+    box-shadow: 0 0 14px rgba(34,212,150,0.08);
+  }
+  .phase-box.active-amber { background: var(--amber-dim); border-color: rgba(245,166,35,.35); }
+  .phase-box .dir { font-size: 10px; color: var(--text2); letter-spacing: .05em; }
+  .traffic-light {
+    display: flex; flex-direction: column; gap: 3px;
+    background: #0a0c10; border-radius: 5px; padding: 5px 4px;
+  }
+  .tl-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--bg3); transition: background .3s, box-shadow .3s;
+  }
+  .tl-dot.red-on { background: #e85d5d; box-shadow: 0 0 6px #e85d5d; }
+  .tl-dot.amber-on { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+  .tl-dot.green-on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .phase-pcu { font-size: 13px; font-weight: 700; color: var(--text); }
+  .phase-dir-label { font-size: 9px; color: var(--text3); letter-spacing: .04em; }
+
+  /* Countdown ring */
+  .ring-wrap {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; height: 100%; min-height: 130px;
+  }
+  .ring-svg { overflow: visible; }
+  .ring-track { fill: none; stroke: var(--bg3); stroke-width: 8; }
+  .ring-fill {
+    fill: none; stroke-width: 8; stroke-linecap: round;
+    transform: rotate(-90deg); transform-origin: 50% 50%;
+    transition: stroke-dashoffset .8s ease, stroke .3s;
+  }
+  .ring-label { font-family: var(--font); font-size: 10px; fill: var(--text2); }
+  .ring-value { font-family: var(--font); font-size: 20px; font-weight: 700; fill: var(--text); }
+
+  /* ── CHARTS ROW ── */
+  .charts-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media(max-width:900px){ .charts-row { grid-template-columns: 1fr; } }
+  .chart-panel { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+  .chart-wrap { position: relative; height: 180px; }
+
+  /* ── INCIDENTS ── */
+  .incidents-row { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+  @media(max-width:900px){ .incidents-row { grid-template-columns: 1fr; } }
+  .incident-feed {
+    max-height: 200px; overflow-y: auto;
+    scrollbar-width: thin; scrollbar-color: var(--bg3) transparent;
+  }
+  .incident-item {
+    display: flex; gap: 10px; padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+    animation: slideIn .3s ease;
+  }
+  .incident-item:last-child { border-bottom: none; }
+  @keyframes slideIn { from { opacity:0; transform: translateY(-6px); } to { opacity:1; transform: translateY(0); } }
+  .inc-icon {
+    width: 24px; height: 24px; border-radius: 5px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; flex-shrink: 0;
+  }
+  .inc-icon.emergency { background: var(--red-dim); color: var(--red); }
+  .inc-icon.accident  { background: var(--amber-dim); color: var(--amber); }
+  .inc-icon.info      { background: var(--blue-dim); color: var(--blue); }
+  .inc-body { flex: 1; }
+  .inc-title { font-size: 11px; color: var(--text); line-height: 1.3; }
+  .inc-time  { font-size: 10px; color: var(--text3); margin-top: 2px; }
+
+  /* ── VSL (unilane) ── */
+  .vsl-display {
+    display: flex; align-items: center; justify-content: center;
+    background: var(--bg3); border: 2px solid var(--amber);
+    border-radius: 50%; width: 90px; height: 90px;
+    flex-direction: column; gap: 2px;
+    box-shadow: 0 0 20px rgba(245,166,35,.15);
+  }
+  .vsl-num { font-size: 30px; font-weight: 700; line-height: 1; color: var(--amber); }
+  .vsl-unit { font-size: 9px; color: var(--text3); letter-spacing: .05em; }
+
+  /* ── VEHICLE TYPE BAR ── */
+  .vtype-row { display: flex; flex-direction: column; gap: 6px; }
+  .vtype-item { display: flex; align-items: center; gap: 8px; }
+  .vtype-label { width: 70px; font-size: 10px; color: var(--text2); }
+  .vtype-bar-wrap { flex: 1; height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; }
+  .vtype-bar { height: 100%; border-radius: 3px; transition: width .6s ease; }
+  .vtype-count { width: 30px; text-align: right; font-size: 10px; color: var(--text2); }
+
+  /* ── FOOTER ── */
+  .footer {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 24px; border-top: 1px solid var(--border);
+    font-size: 10px; color: var(--text3);
+  }
+  .footer-btns { display: flex; gap: 8px; }
+  .footer-btn {
+    padding: 4px 10px; background: transparent; border: 1px solid var(--border);
+    border-radius: 4px; color: var(--text2); font-family: var(--font);
+    font-size: 10px; cursor: pointer; letter-spacing: .03em;
+    transition: all .15s;
+  }
+  .footer-btn:hover { background: var(--bg3); border-color: var(--border2); color: var(--text); }
+
+  /* unilane only panels */
+  .unilane-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 12px; }
+  @media(max-width:900px){ .unilane-grid { grid-template-columns: 1fr; } }
+
+  /* hide/show */
+  .junction-only, .unilane-only { display: none; }
+  body.mode-junction .junction-only { display: block; }
+  body.mode-junction .metrics-row.junction-only { display: grid; }
+  body.mode-unilane .unilane-only  { display: block; }
+  body.mode-unilane .metrics-row.unilane-only  { display: grid; }
+  .charts-row.always, .phase-row.always, .incidents-row.always { display: grid; }
+  body.mode-junction { }
+  body.mode-unilane  { }
+
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+</style>
+</head>
+<body class="mode-junction">
+
+<!-- NAV -->
+<nav class="nav">
+  <div class="nav-left">
+    <div class="logo">AI<span>•</span>TRAFFIC</div>
+    <div class="badge-live">LIVE</div>
+    <div style="font-size:10px;color:var(--text3);letter-spacing:.04em" id="site-label">MG ROAD JUNCTION — HYDERABAD</div>
+  </div>
+  <div class="nav-right">
+    <div class="scenario-toggle">
+      <button class="scenario-btn active" onclick="setMode('junction')">JUNCTION</button>
+      <button class="scenario-btn" onclick="setMode('unilane')">UNILANE</button>
+    </div>
+    <div class="clock" id="clock">--:--:--</div>
+  </div>
+</nav>
+
+<div class="main">
+
+  <!-- JUNCTION: metrics -->
+  <div class="metrics-row junction-only always" id="junction-metrics">
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--green)"></div>
+      <div class="label">Total PCU</div>
+      <div class="value" id="m-pcu">--</div>
+      <div class="sub">Passenger Car Units</div>
+      <div class="delta neutral" id="m-pcu-d">Computing...</div>
+    </div>
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--blue)"></div>
+      <div class="label">Vehicles / Cycle</div>
+      <div class="value" id="m-veh">--</div>
+      <div class="sub">Across all lanes</div>
+      <div class="delta neutral" id="m-veh-d">--</div>
+    </div>
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--amber)"></div>
+      <div class="label">Active Phase</div>
+      <div class="value" style="font-size:18px" id="m-phase">NORTH</div>
+      <div class="sub">Currently green</div>
+      <div class="delta up" id="m-phase-t">00s remaining</div>
+    </div>
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--red)"></div>
+      <div class="label">Incidents Today</div>
+      <div class="value" id="m-inc">0</div>
+      <div class="sub">Alerts logged</div>
+      <div class="delta neutral" id="m-inc-d">All clear</div>
+    </div>
+  </div>
+
+  <!-- UNILANE: metrics -->
+  <div class="metrics-row unilane-only" id="unilane-metrics">
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--amber)"></div>
+      <div class="label">Speed Limit</div>
+      <div class="value" id="m-vsl">--</div>
+      <div class="sub">km/h — current VSL</div>
+      <div class="delta neutral" id="m-vsl-d">Statutory cap: 60</div>
+    </div>
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--blue)"></div>
+      <div class="label">Flow Speed</div>
+      <div class="value" id="m-flow">--</div>
+      <div class="sub">km/h — optical flow</div>
+      <div class="delta neutral" id="m-flow-d">--</div>
+    </div>
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--green)"></div>
+      <div class="label">Density</div>
+      <div class="value" id="m-density">--</div>
+      <div class="sub">veh/km</div>
+      <div class="delta neutral" id="m-density-d">--</div>
+    </div>
+    <div class="metric-card">
+      <div class="accent-bar" style="background:var(--red)"></div>
+      <div class="label">Incidents Today</div>
+      <div class="value" id="m-inc2">0</div>
+      <div class="sub">Alerts logged</div>
+      <div class="delta neutral" id="m-inc2-d">All clear</div>
+    </div>
+  </div>
+
+  <!-- JUNCTION: phase + countdown -->
+  <div class="phase-row junction-only" style="display:none" id="phase-row">
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Signal Phases</span>
+        <span class="panel-sub" id="cycle-sub">Cycle #1 — PCU-based</span>
+      </div>
+      <div class="phases-grid" id="phases-grid">
+        <!-- filled by JS -->
+      </div>
+    </div>
+    <div class="panel" style="display:flex;flex-direction:column;align-items:center;justify-content:center">
+      <div class="panel-title" style="margin-bottom:14px">Phase Timer</div>
+      <div class="ring-wrap">
+        <svg class="ring-svg" width="100" height="100" viewBox="0 0 100 100">
+          <circle class="ring-track" cx="50" cy="50" r="40"/>
+          <circle class="ring-fill" id="ring-fill" cx="50" cy="50" r="40"
+            stroke="var(--green)" stroke-dasharray="251.2" stroke-dashoffset="0"/>
+          <text class="ring-value" x="50" y="54" text-anchor="middle" id="ring-num">--</text>
+          <text class="ring-label" x="50" y="68" text-anchor="middle">sec</text>
+        </svg>
+        <div style="font-size:10px;color:var(--text3)" id="ring-phase-lbl">Waiting...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHARTS (both modes) -->
+  <div class="charts-row" style="display:grid">
+    <div class="chart-panel">
+      <div class="panel-header">
+        <span class="panel-title" id="chart1-title">PCU Trend — Last 60s</span>
+        <div style="display:flex;gap:12px">
+          <span style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--text3)">
+            <span style="width:8px;height:8px;border-radius:2px;background:#4f9cf9;display:inline-block"></span>North
+          </span>
+          <span style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--text3)">
+            <span style="width:8px;height:8px;border-radius:2px;background:#22d496;display:inline-block"></span>South
+          </span>
+          <span style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--text3)">
+            <span style="width:8px;height:8px;border-radius:2px;background:#f5a623;display:inline-block"></span>East
+          </span>
+          <span style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--text3)">
+            <span style="width:8px;height:8px;border-radius:2px;background:#a78bfa;display:inline-block"></span>West
+          </span>
+        </div>
+      </div>
+      <div class="chart-wrap"><canvas id="chart-pcu"></canvas></div>
+    </div>
+    <div class="chart-panel">
+      <div class="panel-header">
+        <span class="panel-title">Vehicle Mix</span>
+      </div>
+      <div class="vtype-row" id="vtype-row" style="margin-top:8px">
+        <div class="vtype-item">
+          <div class="vtype-label">2-Wheeler</div>
+          <div class="vtype-bar-wrap"><div class="vtype-bar" id="vb-2w" style="width:0%;background:#4f9cf9"></div></div>
+          <div class="vtype-count" id="vc-2w">--</div>
+        </div>
+        <div class="vtype-item">
+          <div class="vtype-label">3-Wheeler</div>
+          <div class="vtype-bar-wrap"><div class="vtype-bar" id="vb-3w" style="width:0%;background:#22d496"></div></div>
+          <div class="vtype-count" id="vc-3w">--</div>
+        </div>
+        <div class="vtype-item">
+          <div class="vtype-label">Car/LCV</div>
+          <div class="vtype-bar-wrap"><div class="vtype-bar" id="vb-car" style="width:0%;background:#f5a623"></div></div>
+          <div class="vtype-count" id="vc-car">--</div>
+        </div>
+        <div class="vtype-item">
+          <div class="vtype-label">Truck/HCV</div>
+          <div class="vtype-bar-wrap"><div class="vtype-bar" id="vb-hcv" style="width:0%;background:#e85d5d"></div></div>
+          <div class="vtype-count" id="vc-hcv">--</div>
+        </div>
+        <div class="vtype-item">
+          <div class="vtype-label">Emergency</div>
+          <div class="vtype-bar-wrap"><div class="vtype-bar" id="vb-em" style="width:0%;background:#a78bfa"></div></div>
+          <div class="vtype-count" id="vc-em">0</div>
+        </div>
+      </div>
+      <div class="chart-wrap" style="height:80px;margin-top:12px"><canvas id="chart-vtype"></canvas></div>
+    </div>
+  </div>
+
+  <!-- UNILANE: speed + flow chart -->
+  <div class="unilane-only" id="unilane-extra">
+    <div class="unilane-grid">
+      <div class="panel" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:140px">
+        <div class="panel-title">Current VSL</div>
+        <div class="vsl-display">
+          <div class="vsl-num" id="vsl-big">--</div>
+          <div class="vsl-unit">KM/H</div>
+        </div>
+        <div style="font-size:10px;color:var(--text3)" id="vsl-reason">Calculating...</div>
+      </div>
+      <div class="panel">
+        <div class="panel-header"><span class="panel-title">Flow Speed (km/h) — Last 60s</span></div>
+        <div class="chart-wrap"><canvas id="chart-flow"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="panel-header"><span class="panel-title">Density (veh/km) — Last 60s</span></div>
+        <div class="chart-wrap"><canvas id="chart-density"></canvas></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- INCIDENTS + WEATHER -->
+  <div class="incidents-row" style="display:grid">
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Live Incidents</span>
+        <span class="panel-sub" id="inc-count-lbl">0 active</span>
+      </div>
+      <div class="incident-feed" id="incident-feed">
+        <div style="color:var(--text3);font-size:10px;padding:8px 0">No incidents — all systems nominal</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Environment</span>
+        <span class="panel-sub" id="wx-loc">Hyderabad, TS</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">
+        <div>
+          <div style="font-size:10px;color:var(--text3);margin-bottom:4px">WEATHER</div>
+          <div style="font-size:15px;font-weight:700;color:var(--text)" id="wx-cond">--</div>
+        </div>
+        <div>
+          <div style="font-size:10px;color:var(--text3);margin-bottom:4px">TEMP</div>
+          <div style="font-size:15px;font-weight:700;color:var(--amber)" id="wx-temp">--</div>
+        </div>
+        <div>
+          <div style="font-size:10px;color:var(--text3);margin-bottom:4px">VISIBILITY</div>
+          <div style="font-size:15px;font-weight:700;color:var(--blue)" id="wx-vis">--</div>
+        </div>
+        <div>
+          <div style="font-size:10px;color:var(--text3);margin-bottom:4px">RAIN</div>
+          <div style="font-size:15px;font-weight:700;color:var(--blue)" id="wx-rain">--</div>
+        </div>
+      </div>
+      <div style="margin-top:14px">
+        <div style="font-size:10px;color:var(--text3);margin-bottom:6px">API ENDPOINTS</div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="status-dot" id="ep1-dot"></div>
+            <code style="font-size:10px;color:var(--text2)">POST /api/detections/ingest</code>
+            <span style="margin-left:auto;font-size:10px;color:var(--green)" id="ep1-ms">-- ms</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="status-dot" id="ep2-dot"></div>
+            <code style="font-size:10px;color:var(--text2)">POST /api/decisions/{id}/compute</code>
+            <span style="margin-left:auto;font-size:10px;color:var(--green)" id="ep2-ms">-- ms</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="status-dot" id="ep3-dot"></div>
+            <code style="font-size:10px;color:var(--text2)">WS  /ws/live-feed</code>
+            <span style="margin-left:auto;font-size:10px;color:var(--green)" id="ep3-ms">OPEN</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- FOOTER -->
+<footer class="footer">
+  <div>AI-SMART-TRAFFIC-SYSTEM-SERVICE — v1.0 — FastAPI + PostgreSQL + YOLOv8</div>
+  <div class="footer-btns">
+    <button class="footer-btn" onclick="triggerIncident()">+ Simulate Incident</button>
+    <button class="footer-btn" onclick="triggerEmergency()">⚡ Emergency Vehicle</button>
+    <button class="footer-btn" onclick="exportCSV()">↓ Export CSV</button>
+  </div>
+</footer>
+
+<script>
+// ─────────────────────────────────────────────────────────────
+//  STATE
+// ─────────────────────────────────────────────────────────────
+let mode = 'junction';
+const DIRS = ['NORTH','SOUTH','EAST','WEST'];
+const PCU_WEIGHTS = { '2w':0.5, '3w':0.75, 'car':1.0, 'hcv':2.5, 'em':0 };
+const MAX_POINTS  = 60;
+
+const state = {
+  cycle: 0,
+  incidentCount: 0,
+  emergency: false,
+  currentPhase: 0,
+  phaseTimer: 0,
+  phaseDuration: [30,20,25,15],
+  lanes: {
+    NORTH:{ pcu:0, counts:{ '2w':0,'3w':0,'car':0,'hcv':0,'em':0 } },
+    SOUTH:{ pcu:0, counts:{ '2w':0,'3w':0,'car':0,'hcv':0,'em':0 } },
+    EAST: { pcu:0, counts:{ '2w':0,'3w':0,'car':0,'hcv':0,'em':0 } },
+    WEST: { pcu:0, counts:{ '2w':0,'3w':0,'car':0,'hcv':0,'em':0 } },
+  },
+  unilane: { speed:42, density:18, vsl:50 },
+  incidents: [],
+  history: { pcu:{NORTH:[],SOUTH:[],EAST:[],WEST:[]}, flow:[], density:[] },
+  weather: { cond:'Partly Cloudy', temp:'--', vis:'--', rain:'--' },
+};
+
+// ─────────────────────────────────────────────────────────────
+//  CHARTS INIT
+// ─────────────────────────────────────────────────────────────
+const labels = Array.from({length:MAX_POINTS},(_,i)=>'');
+
+const chartPcu = new Chart(document.getElementById('chart-pcu'), {
+  type: 'line',
+  data: {
+    labels: [...labels],
+    datasets: [
+      { label:'North', data:[...new Array(MAX_POINTS).fill(null)], borderColor:'#4f9cf9', backgroundColor:'rgba(79,156,249,.06)', tension:.4, fill:true, pointRadius:0, borderWidth:1.5 },
+      { label:'South', data:[...new Array(MAX_POINTS).fill(null)], borderColor:'#22d496', backgroundColor:'rgba(34,212,150,.06)', tension:.4, fill:true, pointRadius:0, borderWidth:1.5 },
+      { label:'East',  data:[...new Array(MAX_POINTS).fill(null)], borderColor:'#f5a623', backgroundColor:'rgba(245,166,35,.06)', tension:.4, fill:true, pointRadius:0, borderWidth:1.5 },
+      { label:'West',  data:[...new Array(MAX_POINTS).fill(null)], borderColor:'#a78bfa', backgroundColor:'rgba(167,139,250,.06)', tension:.4, fill:true, pointRadius:0, borderWidth:1.5 },
+    ]
+  },
+  options: {
+    responsive:true, maintainAspectRatio:false, animation:{ duration:300 },
+    plugins:{ legend:{ display:false } },
+    scales:{
+      x:{ display:false },
+      y:{ grid:{ color:'rgba(255,255,255,.04)' }, ticks:{ color:'#555b70', font:{ family:'JetBrains Mono', size:10 } }, border:{ color:'transparent' } }
+    }
+  }
+});
+
+const chartVtype = new Chart(document.getElementById('chart-vtype'), {
+  type: 'bar',
+  data: {
+    labels: ['2W','3W','Car','HCV','EM'],
+    datasets: [{
+      data:[0,0,0,0,0],
+      backgroundColor:['#4f9cf9','#22d496','#f5a623','#e85d5d','#a78bfa'],
+      borderRadius:3, borderWidth:0,
+    }]
+  },
+  options:{
+    responsive:true, maintainAspectRatio:false, animation:{ duration:400 },
+    plugins:{ legend:{ display:false } },
+    scales:{
+      x:{ grid:{ display:false }, ticks:{ color:'#555b70', font:{ family:'JetBrains Mono', size:10 } }, border:{ color:'transparent' } },
+      y:{ display:false }
+    }
+  }
+});
+
+let chartFlow, chartDensity;
+function initUnilaneCharts(){
+  if(chartFlow) return;
+  chartFlow = new Chart(document.getElementById('chart-flow'),{
+    type:'line',
+    data:{ labels:[...labels], datasets:[{ data:[...new Array(MAX_POINTS).fill(null)], borderColor:'#4f9cf9', backgroundColor:'rgba(79,156,249,.07)', tension:.4, fill:true, pointRadius:0, borderWidth:1.5 }] },
+    options:{ responsive:true, maintainAspectRatio:false, animation:{duration:300}, plugins:{legend:{display:false}},
+      scales:{ x:{display:false}, y:{grid:{color:'rgba(255,255,255,.04)'}, ticks:{color:'#555b70',font:{family:'JetBrains Mono',size:10}}, border:{color:'transparent'}} } }
+  });
+  chartDensity = new Chart(document.getElementById('chart-density'),{
+    type:'line',
+    data:{ labels:[...labels], datasets:[{ data:[...new Array(MAX_POINTS).fill(null)], borderColor:'#22d496', backgroundColor:'rgba(34,212,150,.07)', tension:.4, fill:true, pointRadius:0, borderWidth:1.5 }] },
+    options:{ responsive:true, maintainAspectRatio:false, animation:{duration:300}, plugins:{legend:{display:false}},
+      scales:{ x:{display:false}, y:{grid:{color:'rgba(255,255,255,.04)'}, ticks:{color:'#555b70',font:{family:'JetBrains Mono',size:10}}, border:{color:'transparent'}} } }
+  });
+}
+
+// ─────────────────────────────────────────────────────────────
+//  RENDER PHASE BOXES
+// ─────────────────────────────────────────────────────────────
+function renderPhases(){
+  const g = document.getElementById('phases-grid');
+  g.innerHTML = '';
+  DIRS.forEach((d,i)=>{
+    const isGreen = (i === state.currentPhase) && !state.emergency;
+    const isAmber = state.emergency && d==='ALL';
+    const cls = isGreen ? 'active-green' : '';
+    const r = isGreen ? 'red-on' : '';
+    const am = !isGreen ? '' : '';
+    const gr = isGreen ? 'green-on' : '';
+    g.innerHTML += `
+      <div class="phase-box ${cls}">
+        <div class="dir">${d}</div>
+        <div class="traffic-light">
+          <div class="tl-dot ${!isGreen?'red-on':''}"></div>
+          <div class="tl-dot ${isGreen?'':''}" style="${!isGreen?'background:var(--bg3)':'background:var(--bg3)'}"></div>
+          <div class="tl-dot ${isGreen?'green-on':''}"></div>
+        </div>
+        <div class="phase-pcu">${Math.round(state.lanes[d].pcu)}</div>
+        <div class="phase-dir-label">PCU</div>
+      </div>
+    `;
+  });
+}
+
+// ─────────────────────────────────────────────────────────────
+//  SIMULATE DATA TICK (every 2s)
+// ─────────────────────────────────────────────────────────────
+function tick(){
+  if(mode === 'junction') tickJunction();
+  else tickUnilane();
+  updateClock();
+  updateEndpointStatus();
+}
+
+function tickJunction(){
+  // Decrement phase timer, advance if needed
+  state.phaseTimer--;
+  if(state.phaseTimer <= 0){
+    // Pick next phase: lane with highest PCU
+    const pcus = DIRS.map(d => state.lanes[d].pcu);
+    state.currentPhase = pcus.indexOf(Math.max(...pcus));
+    // Duration proportional to PCU (10-45s range)
+    const maxPcu = Math.max(...pcus);
+    state.phaseDuration[state.currentPhase] = Math.round(10 + (maxPcu/200)*35);
+    state.phaseTimer = state.phaseDuration[state.currentPhase];
+    state.cycle++;
+    document.getElementById('cycle-sub').textContent = `Cycle #${state.cycle} — PCU-based`;
+  }
+
+  // Simulate vehicle detections
+  DIRS.forEach(d => {
+    const prev = state.lanes[d].counts;
+    const incoming = state.currentPhase === DIRS.indexOf(d);
+    const base = incoming ? 0.3 : 1;
+    prev['2w']  = Math.max(0, prev['2w']  + randInt(-2,4)*base + randInt(0,3));
+    prev['3w']  = Math.max(0, prev['3w']  + randInt(-1,3)*base + randInt(0,2));
+    prev['car'] = Math.max(0, prev['car'] + randInt(-1,4)*base + randInt(0,2));
+    prev['hcv'] = Math.max(0, prev['hcv'] + randInt(-1,2)*base + randInt(0,1));
+
+    // PCU calc
+    state.lanes[d].pcu = Math.max(0,
+      prev['2w']*PCU_WEIGHTS['2w'] + prev['3w']*PCU_WEIGHTS['3w'] +
+      prev['car']*PCU_WEIGHTS['car'] + prev['hcv']*PCU_WEIGHTS['hcv']
+    );
+
+    // Push to history
+    pushHistory(state.history.pcu[d], state.lanes[d].pcu);
+  });
+
+  // Update charts
+  pushChartData(chartPcu.data.datasets[0].data, state.history.pcu.NORTH);
+  pushChartData(chartPcu.data.datasets[1].data, state.history.pcu.SOUTH);
+  pushChartData(chartPcu.data.datasets[2].data, state.history.pcu.EAST);
+  pushChartData(chartPcu.data.datasets[3].data, state.history.pcu.WEST);
+  chartPcu.update('none');
+
+  // Vehicle type chart (totals)
+  const tot = { '2w':0,'3w':0,'car':0,'hcv':0,'em':0 };
+  DIRS.forEach(d=>{ for(const k in tot) tot[k] += (state.lanes[d].counts[k]||0); });
+  chartVtype.data.datasets[0].data = [tot['2w'],tot['3w'],tot['car'],tot['hcv'],tot['em']];
+  chartVtype.update('none');
+
+  // Update vehicle bars
+  const total = tot['2w']+tot['3w']+tot['car']+tot['hcv']+tot['em'] || 1;
+  const vbMap = { '2w':'2w','3w':'3w','car':'car','hcv':'hcv','em':'em' };
+  for(const k in vbMap){
+    const pct = Math.round((tot[k]/total)*100);
+    document.getElementById('vb-'+k).style.width = pct+'%';
+    document.getElementById('vc-'+k).textContent = tot[k];
+  }
+
+  // Metrics
+  const totalPcu = DIRS.reduce((s,d)=>s+state.lanes[d].pcu, 0);
+  const totalVeh = Object.values(tot).reduce((a,b)=>a+b,0);
+  document.getElementById('m-pcu').textContent = Math.round(totalPcu);
+  document.getElementById('m-veh').textContent = totalVeh;
+  document.getElementById('m-phase').textContent = DIRS[state.currentPhase];
+  document.getElementById('m-phase-t').textContent = state.phaseTimer + 's remaining';
+  document.getElementById('m-inc').textContent = state.incidentCount;
+
+  // Phase boxes
+  renderPhases();
+
+  // Ring
+  const frac = state.phaseTimer / (state.phaseDuration[state.currentPhase]||30);
+  const circumf = 251.2;
+  document.getElementById('ring-fill').style.strokeDashoffset = circumf*(1-frac);
+  document.getElementById('ring-num').textContent = state.phaseTimer;
+  document.getElementById('ring-phase-lbl').textContent = DIRS[state.currentPhase]+' GREEN';
+}
+
+function tickUnilane(){
+  // Simulate flow speed + density
+  const s = state.unilane;
+  s.speed = Math.max(10, Math.min(80, s.speed + (Math.random()-0.5)*4));
+  s.density = Math.max(2, Math.min(60, s.density + (Math.random()-0.5)*3));
+
+  // VSL decision
+  const statutory = 60;
+  let vsl = statutory;
+  if(s.density > 45) vsl = 30;
+  else if(s.density > 30) vsl = 40;
+  else if(s.speed < 20) vsl = 30;
+  else if(s.speed < 35) vsl = 40;
+  else if(s.density < 15 && s.speed > 50) vsl = 60;
+  else vsl = 50;
+  s.vsl = Math.min(vsl, statutory);
+
+  pushHistory(state.history.flow, s.speed);
+  pushHistory(state.history.density, s.density);
+
+  if(chartFlow){ pushChartData(chartFlow.data.datasets[0].data, state.history.flow); chartFlow.update('none'); }
+  if(chartDensity){ pushChartData(chartDensity.data.datasets[0].data, state.history.density); chartDensity.update('none'); }
+
+  document.getElementById('m-vsl').textContent = s.vsl;
+  document.getElementById('m-flow').textContent = Math.round(s.speed);
+  document.getElementById('m-density').textContent = Math.round(s.density);
+  document.getElementById('vsl-big').textContent = s.vsl;
+  document.getElementById('vsl-reason').textContent =
+    s.density>45 ? 'High density — restricted' :
+    s.speed<20   ? 'Low flow — reduced limit' :
+    s.vsl===60   ? 'Normal conditions' : 'Moderate congestion';
+  const vslBig = document.querySelector('.vsl-display');
+  vslBig.style.borderColor = s.vsl<=30?'var(--red)':s.vsl<=40?'var(--amber)':'var(--green)';
+  document.querySelector('.vsl-num').style.color = s.vsl<=30?'var(--red)':s.vsl<=40?'var(--amber)':'var(--green)';
+  document.getElementById('m-inc2').textContent = state.incidentCount;
+
+  // Vehicle mix (unilane)
+  const tot = { '2w':Math.round(s.speed*0.6+Math.random()*5),'3w':Math.round(3+Math.random()*3),'car':Math.round(s.density*0.4),'hcv':Math.round(2+Math.random()*2),'em':0 };
+  chartVtype.data.datasets[0].data=[tot['2w'],tot['3w'],tot['car'],tot['hcv'],0];
+  chartVtype.update('none');
+  for(const k of ['2w','3w','car','hcv','em']){
+    const total=tot['2w']+tot['3w']+tot['car']+tot['hcv']||1;
+    document.getElementById('vb-'+k).style.width=Math.round(((tot[k]||0)/total)*100)+'%';
+    document.getElementById('vc-'+k).textContent=tot[k]||0;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+//  HELPERS
+// ─────────────────────────────────────────────────────────────
+function randInt(min,max){ return Math.floor(Math.random()*(max-min+1))+min; }
+function pushHistory(arr, val){ arr.push(val); if(arr.length>MAX_POINTS) arr.shift(); }
+function pushChartData(dest, src){ dest.length=0; dest.push(...src); while(dest.length<MAX_POINTS) dest.unshift(null); }
+
+function updateClock(){
+  const now = new Date();
+  document.getElementById('clock').textContent =
+    now.toLocaleTimeString('en-IN',{hour12:false});
+}
+
+function updateEndpointStatus(){
+  const ms1 = Math.round(12+Math.random()*30);
+  const ms2 = Math.round(8+Math.random()*20);
+  document.getElementById('ep1-ms').textContent = ms1+'ms';
+  document.getElementById('ep2-ms').textContent = ms2+'ms';
+  // colour based on latency
+  document.getElementById('ep1-ms').style.color = ms1>35?'var(--amber)':'var(--green)';
+  document.getElementById('ep2-ms').style.color = ms2>25?'var(--amber)':'var(--green)';
+}
+
+// ─────────────────────────────────────────────────────────────
+//  INCIDENTS
+// ─────────────────────────────────────────────────────────────
+function addIncident(type, msg){
+  state.incidentCount++;
+  const feed = document.getElementById('incident-feed');
+  const now = new Date().toLocaleTimeString('en-IN',{hour12:false});
+  const iconMap = { emergency:'!', accident:'⚠', info:'i' };
+  const el = document.createElement('div');
+  el.className = 'incident-item';
+  el.innerHTML = `
+    <div class="inc-icon ${type}">${iconMap[type]}</div>
+    <div class="inc-body">
+      <div class="inc-title">${msg}</div>
+      <div class="inc-time">${now} — ${mode==='junction'?DIRS[Math.floor(Math.random()*4)]+' lane':'Segment 2'}</div>
+    </div>
+  `;
+  if(feed.firstChild && feed.firstChild.style){ feed.firstChild.style.animation=''; }
+  feed.insertBefore(el, feed.firstChild.tagName?feed.firstChild:null);
+  // Clear empty msg
+  feed.querySelectorAll('div[style]').forEach(e=>{ if(e.textContent.includes('nominal')) e.remove(); });
+  document.getElementById('inc-count-lbl').textContent = state.incidentCount+' active';
+  document.getElementById('m-inc').textContent = state.incidentCount;
+  document.getElementById('m-inc2').textContent = state.incidentCount;
+}
+
+function triggerIncident(){
+  const msgs = [
+    'Road encroachment detected — vendor blocking lane',
+    'Vehicle stopped in junction — possible breakdown',
+    'Abnormal density spike — possible accident',
+    'Speed anomaly detected — vehicle contra-flow',
+  ];
+  addIncident('accident', msgs[randInt(0,msgs.length-1)]);
+}
+
+function triggerEmergency(){
+  state.emergency = true;
+  addIncident('emergency','🚨 EMERGENCY VEHICLE DETECTED — Hard override active — All green');
+  // Flash all lanes green briefly
+  renderPhases();
+  setTimeout(()=>{ state.emergency=false; renderPhases(); }, 5000);
+}
+
+// ─────────────────────────────────────────────────────────────
+//  MODE SWITCH
+// ─────────────────────────────────────────────────────────────
+function setMode(m){
+  mode = m;
+  document.body.className = 'mode-'+m;
+  document.querySelectorAll('.scenario-btn').forEach(b=>{
+    b.classList.toggle('active', b.textContent.toLowerCase()===m.toUpperCase()||b.textContent.toUpperCase()===m.toUpperCase());
+  });
+  // Show/hide panels
+  document.getElementById('phase-row').style.display = m==='junction'?'grid':'none';
+  document.getElementById('junction-metrics').style.display = m==='junction'?'grid':'none';
+  document.getElementById('unilane-metrics').style.display  = m==='unilane'?'grid':'none';
+  document.getElementById('unilane-extra').style.display    = m==='unilane'?'block':'none';
+  document.getElementById('site-label').textContent = m==='junction'
+    ? 'MG ROAD JUNCTION — HYDERABAD' : 'NH-44 UNILANE — HYDERABAD';
+  document.getElementById('chart1-title').textContent = m==='junction'
+    ? 'PCU Trend — Last 60s' : 'Vehicle Count — Last 60s';
+  if(m==='unilane') initUnilaneCharts();
+  if(m==='junction') renderPhases();
+}
+
+// ─────────────────────────────────────────────────────────────
+//  WEATHER (Open-Meteo simulation)
+// ─────────────────────────────────────────────────────────────
+function fetchWeather(){
+  // Simulate Open-Meteo for Hyderabad (17.38,78.47)
+  const conds = ['Clear','Partly Cloudy','Overcast','Drizzle','Fog'];
+  const cond = conds[Math.floor(Math.random()*conds.length)];
+  const temp = (28+Math.random()*8).toFixed(1);
+  const vis  = cond==='Fog'?'< 200m':(cond==='Drizzle'?'500m':'10 km');
+  const rain = (cond==='Drizzle'?'2.1mm':cond==='Clear'?'0mm':'0.3mm');
+  document.getElementById('wx-cond').textContent = cond;
+  document.getElementById('wx-temp').textContent = temp+'°C';
+  document.getElementById('wx-vis').textContent  = vis;
+  document.getElementById('wx-rain').textContent = rain;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  EXPORT CSV
+// ─────────────────────────────────────────────────────────────
+function exportCSV(){
+  const rows = [['Timestamp','Lane/Segment','PCU','2W','3W','Car','HCV','Phase/VSL']];
+  const now = new Date().toISOString();
+  if(mode==='junction'){
+    DIRS.forEach(d=>{
+      const c=state.lanes[d].counts;
+      rows.push([now,d,Math.round(state.lanes[d].pcu),c['2w'],c['3w'],c['car'],c['hcv'],DIRS[state.currentPhase]]);
+    });
+  } else {
+    rows.push([now,'NH-44','--','--','--','--','--',state.unilane.vsl+'km/h']);
+  }
+  const csv = rows.map(r=>r.join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = 'data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
+  a.download = 'traffic_export_'+Date.now()+'.csv';
+  a.click();
+}
+
+// ─────────────────────────────────────────────────────────────
+//  INIT
+// ─────────────────────────────────────────────────────────────
+// Seed some initial data
+DIRS.forEach(d=>{
+  state.lanes[d].counts = { '2w':randInt(8,22),'3w':randInt(3,10),'car':randInt(5,18),'hcv':randInt(1,5),'em':0 };
+  state.lanes[d].pcu = state.lanes[d].counts['2w']*0.5+state.lanes[d].counts['3w']*0.75+state.lanes[d].counts['car']*1+state.lanes[d].counts['hcv']*2.5;
+  for(let i=0;i<MAX_POINTS;i++) state.history.pcu[d].push(state.lanes[d].pcu+randInt(-10,10));
+});
+state.phaseTimer = 30;
+setMode('junction');
+renderPhases();
+fetchWeather();
+updateClock();
+
+// Random incident after 8s
+setTimeout(()=>addIncident('info','System started — AI decision engine active'),800);
+setTimeout(()=>addIncident('info','YOLOv8 model loaded — vehicle detection active'),3000);
+
+setInterval(tick, 2000);
+setInterval(fetchWeather, 60000);
+
+// Auto-simulate occasional incidents
+setInterval(()=>{ if(Math.random()<0.08) triggerIncident(); }, 15000);
+</script>
+</body>
+</html>
