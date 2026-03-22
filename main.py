@@ -17,15 +17,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
-from app.core.database import verify_schema, get_db, AsyncSessionLocal
-from app.ml.detector import get_detector
-from app.models.traffic import Junction
-from app.services.decision_engine import compute_signal_decision, compute_speed_decision
-from app.routers.junctions import router as junctions_router
-from app.routers.detections import router as detections_router
-from app.routers.decisions import router as decisions_router
-from app.routers.incidents import incidents_router, emergency_router
+from core.config import settings
+from core.database import verify_schema, get_db, AsyncSessionLocal
+from ml.detector import get_detector
+from models.traffic import Junction
+from services.decision_engine import compute_signal_decision, compute_speed_decision
+from routers.junctions import router as junctions_router
+from routers.detections import router as detections_router
+from routers.decisions import router as decisions_router
+from routers.incidents import incidents_router, emergency_router
 
 import structlog
 
@@ -146,7 +146,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
+add_middleware(
     CORSMiddleware,
     allow_origins=["*"],     # tighten in production
     allow_credentials=True,
@@ -155,15 +155,15 @@ app.add_middleware(
 )
 
 # ── Routers ───────────────────────────────────────────────
-app.include_router(junctions_router)
-app.include_router(detections_router)
-app.include_router(decisions_router)
-app.include_router(incidents_router)
-app.include_router(emergency_router)
+include_router(junctions_router)
+include_router(detections_router)
+include_router(decisions_router)
+include_router(incidents_router)
+include_router(emergency_router)
 
 
 # ── Health check ──────────────────────────────────────────
-@app.get("/health", tags=["System"])
+@get("/health", tags=["System"])
 async def health(db: AsyncSession = Depends(get_db)):
     """
     Health check used by Docker / Kubernetes liveness probes.
@@ -193,7 +193,7 @@ async def health(db: AsyncSession = Depends(get_db)):
     }
 
 
-@app.get("/", tags=["System"])
+@get("/", tags=["System"])
 async def root():
     return {
         "service": "Smart Traffic Management System",
@@ -203,7 +203,7 @@ async def root():
 
 
 # ── WebSocket: live dashboard feed ────────────────────────
-@app.websocket("/ws/{junction_id}")
+@websocket("/ws/{junction_id}")
 async def websocket_feed(junction_id: str, websocket: WebSocket):
     """
     Connect to receive live decision updates for a junction.
