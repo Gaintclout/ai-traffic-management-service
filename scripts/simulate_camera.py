@@ -160,11 +160,11 @@ class TrafficSimulator:
 
     def _drain_rate_for_lane(self, direction: str) -> float:
         if self.active_emergency_direction == direction:
-            return 1.45
+            return 0.90
         if direction in self.accident_active_directions:
             return 0.0
         if self.current_green_direction == direction:
-            return 1.10
+            return 0.65
         return 0.05
 
     def _apply_queue_dynamics(self, direction: str) -> dict:
@@ -186,9 +186,9 @@ class TrafficSimulator:
             direction not in self.accident_active_directions
             and (self.current_green_direction == direction or self.active_emergency_direction == direction)
         ):
-            updated["count_2w"] = min(updated["count_2w"], random.randint(0, 2))
-            updated["count_3w"] = min(updated["count_3w"], random.randint(0, 1))
-            updated["count_4w"] = min(updated["count_4w"], random.randint(0, 1))
+            updated["count_2w"] = min(updated["count_2w"], random.randint(2, 5))
+            updated["count_3w"] = min(updated["count_3w"], random.randint(0, 2))
+            updated["count_4w"] = min(updated["count_4w"], random.randint(1, 3))
             updated["count_hv"] = min(updated["count_hv"], random.randint(0, 1))
 
         self.lane_queues[direction] = updated
@@ -244,13 +244,16 @@ class TrafficSimulator:
                 emerg    = "🚨 EMERGENCY" if d.get("emergency_active") else ""
                 snapshot = d.get("factor_snapshot") or {}
                 self.current_green_direction = None
+                active_lane = "-"
                 if d.get("emergency_active"):
                     self.current_green_direction = snapshot.get("emergency_direction")
+                    active_lane = snapshot.get("emergency_direction", "-")
                 elif phase == "GREEN":
                     self.current_green_direction = snapshot.get("winning_lane")
+                    active_lane = snapshot.get("winning_lane", "-")
                 print(
                     f"  [{datetime.now().strftime('%H:%M:%S')}] "
-                    f"Signal: {phase:6s} | {duration}s | {reason:<20s} {emerg}"
+                    f"Signal: {phase:6s} | Lane: {str(active_lane).upper():5s} | {duration}s | {reason:<20s} {emerg}"
                 )
         except Exception as e:
             print(f"  ⚠️  Decision error: {e}")

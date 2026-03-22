@@ -117,6 +117,9 @@ async def current_signal(junction_id: str, db: AsyncSession = Depends(get_db)):
         "green_duration_s": decision.green_duration_s,
         "emergency":        decision.emergency_override,
         "trigger":          decision.trigger_reason,
+        "cycle_duration_s": (decision.factor_snapshot or {}).get("cycle_duration_s"),
+        "lane_timings":     (decision.factor_snapshot or {}).get("lane_timings"),
+        "factor_snapshot":  decision.factor_snapshot,
         "as_of":            decision.decided_at.isoformat(),
     }
 

@@ -272,6 +272,7 @@ class DecisionResult(BaseModel):
     # Junction scenario
     signal_phase:        Optional[str]   = None
     green_duration_s:    Optional[int]   = None
+    cycle_duration_s:    Optional[int]   = None
     # Unilane scenario
     recommended_speed_kmh: Optional[int] = None
     applied_speed_kmh:     Optional[int] = None

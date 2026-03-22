@@ -29,6 +29,8 @@ MAX_GREEN_S       = 90
 BASE_GREEN_S      = 30
 YELLOW_DURATION_S = 5
 EMERGENCY_GREEN_S = 120     # emergency vehicle gets 2-minute clear
+QUEUE_LOOKBACK_CAP_S = 300  # treat unsignalled demand as a rolling backlog up to 5 minutes
+ALL_RED_HOLD_S    = 30
 
 # ── Speed limit thresholds ────────────────────────────────
 CONGESTION_SPEED_REDUCTION = 0.6   # multiply official cap by this when congested
@@ -55,24 +57,56 @@ async def check_emergency(db: AsyncSession, junction_id: str) -> Optional[dict]:
 
 
 async def get_lane_pcu(db: AsyncSession, junction_id: str) -> list[dict]:
-    """Live PCU per lane, last 30 seconds."""
+    """
+    Demand-aware PCU per lane.
+    Instead of only the last 30 seconds, use a lane-specific lookback window based
+    on how long the lane has been waiting since its last green. This better reflects
+    queue buildup during long red phases.
+    """
     result = await db.execute(
         text("""
             SELECT
                 c.lane_direction,
+                LEAST(
+                    GREATEST(
+                        COALESCE(EXTRACT(EPOCH FROM (NOW() - lg.last_green_at)), 30),
+                        30
+                    ),
+                    :lookback_cap_s
+                )                                    AS wait_seconds,
                 COALESCE(SUM(vc.pcu_total), 0)       AS lane_pcu,
                 AVG(vc.flow_speed_kmh)               AS avg_speed_kmh,
                 MAX(vc.congestion_score)             AS congestion
             FROM cameras c
+            LEFT JOIN LATERAL (
+                SELECT sd.decided_at AS last_green_at
+                FROM signal_decisions sd
+                WHERE sd.junction_id = :jid
+                  AND sd.phase = 'green'
+                  AND (
+                        sd.factor_snapshot ->> 'winning_lane' = c.lane_direction
+                     OR sd.factor_snapshot ->> 'emergency_direction' = c.lane_direction
+                  )
+                ORDER BY sd.decided_at DESC
+                LIMIT 1
+            ) lg ON TRUE
             LEFT JOIN vehicle_counts vc
                    ON vc.camera_id = c.id
-                  AND vc.bucket >= NOW() - INTERVAL '30 seconds'
+                  AND vc.bucket >= NOW() - (
+                        LEAST(
+                            GREATEST(
+                                COALESCE(EXTRACT(EPOCH FROM (NOW() - lg.last_green_at)), 30),
+                                30
+                            ),
+                            :lookback_cap_s
+                        ) * INTERVAL '1 second'
+                  )
                   AND vc.junction_id = :jid
             WHERE c.junction_id = :jid AND c.active = TRUE
-            GROUP BY c.lane_direction
+            GROUP BY c.lane_direction, lg.last_green_at
             ORDER BY lane_pcu DESC
         """),
-        {"jid": junction_id}
+        {"jid": junction_id, "lookback_cap_s": QUEUE_LOOKBACK_CAP_S}
     )
     return [dict(r._mapping) for r in result.fetchall()]
 
@@ -123,6 +157,40 @@ async def get_road_config(db: AsyncSession, junction_id: str) -> Optional[dict]:
     return dict(row._mapping) if row else None
 
 
+def _lane_green_duration(lane_pcu: float, is_bottleneck: bool) -> int:
+    duration = int(min(max(BASE_GREEN_S * (lane_pcu / 20.0), MIN_GREEN_S), MAX_GREEN_S))
+    if is_bottleneck:
+        duration = min(duration + 20, MAX_GREEN_S)
+    return duration
+
+
+def _build_cycle_plan(lanes: list[dict], bottlenecks: list[str]) -> dict:
+    lane_timings: dict[str, dict] = {}
+    total_cycle_s = 0
+
+    for lane in lanes:
+        direction = str(lane["lane_direction"])
+        lane_pcu = float(lane["lane_pcu"] or 0)
+        wait_s = int(float(lane.get("wait_seconds") or 30))
+        green_s = _lane_green_duration(lane_pcu, direction in bottlenecks)
+        lane_timings[direction] = {
+            "queue_pcu": round(lane_pcu, 2),
+            "wait_seconds": wait_s,
+            "green_duration_s": green_s,
+            "yellow_duration_s": YELLOW_DURATION_S,
+            "red_duration_s": 0,
+        }
+        total_cycle_s += green_s + YELLOW_DURATION_S
+
+    for direction, lane_data in lane_timings.items():
+        lane_data["red_duration_s"] = max(total_cycle_s - lane_data["green_duration_s"], 0)
+
+    return {
+        "cycle_duration_s": total_cycle_s,
+        "lane_timings": lane_timings,
+    }
+
+
 # ── Junction decision ─────────────────────────────────────
 
 async def compute_signal_decision(db: AsyncSession, junction_id: str) -> dict:
@@ -136,6 +204,14 @@ async def compute_signal_decision(db: AsyncSession, junction_id: str) -> dict:
         snapshot = {
             "emergency_vehicle":  emergency["vehicle_type"],
             "emergency_direction": emergency["direction"],
+            "cycle_duration_s": EMERGENCY_GREEN_S,
+            "lane_timings": {
+                emergency["direction"]: {
+                    "green_duration_s": EMERGENCY_GREEN_S,
+                    "yellow_duration_s": 0,
+                    "red_duration_s": 0,
+                }
+            },
         }
         decision = SignalDecision(
             junction_id        = junction_id,
@@ -168,14 +244,36 @@ async def compute_signal_decision(db: AsyncSession, junction_id: str) -> dict:
             phase            = "red",
             green_duration_s = None,
             trigger_reason   = TriggerReason.accident,
-            factor_snapshot  = {"incidents": incidents},
+            factor_snapshot  = {
+                "incidents": incidents,
+                "intersection_hold_s": ALL_RED_HOLD_S,
+                "cycle_duration_s": ALL_RED_HOLD_S,
+                "lane_timings": {
+                    lane["lane_direction"]: {
+                        "green_duration_s": 0,
+                        "yellow_duration_s": 0,
+                        "red_duration_s": ALL_RED_HOLD_S,
+                        "queue_pcu": round(float(lane["lane_pcu"] or 0), 2),
+                        "wait_seconds": int(float(lane.get("wait_seconds") or 30)),
+                    }
+                    for lane in lanes
+                },
+            },
         )
         db.add(decision)
         await db.flush()
         return _decision_result(decision, "junction")
 
     # Step 4: PCU-based phase selection
-    snapshot = {l["lane_direction"]: float(l["lane_pcu"]) for l in lanes}
+    cycle_plan = _build_cycle_plan(lanes, bottlenecks)
+    snapshot = {
+        l["lane_direction"]: float(l["lane_pcu"]) for l in lanes
+    }
+    snapshot["lane_wait_seconds"] = {
+        l["lane_direction"]: int(float(l.get("wait_seconds") or 30)) for l in lanes
+    }
+    snapshot["lane_timings"] = cycle_plan["lane_timings"]
+    snapshot["cycle_duration_s"] = cycle_plan["cycle_duration_s"]
 
     if not lanes or all(float(l["lane_pcu"]) == 0 for l in lanes):
         # No traffic — give short scheduled green
@@ -186,13 +284,9 @@ async def compute_signal_decision(db: AsyncSession, junction_id: str) -> dict:
         # Highest PCU lane wins; bottleneck extends its green
         top_lane  = lanes[0]
         direction = top_lane["lane_direction"]
-        pcu       = float(top_lane["lane_pcu"])
-
-        # Duration proportional to PCU (clamped)
-        duration = int(min(max(BASE_GREEN_S * (pcu / 20.0), MIN_GREEN_S), MAX_GREEN_S))
+        duration = int(snapshot["lane_timings"][direction]["green_duration_s"])
 
         if direction in bottlenecks:
-            duration = min(duration + 20, MAX_GREEN_S)
             reason   = TriggerReason.bottleneck
         else:
             reason   = TriggerReason.vehicle_count
@@ -285,6 +379,7 @@ def _decision_result(obj, scenario_type: str) -> dict:
     if scenario_type == "junction":
         base["signal_phase"]     = obj.phase
         base["green_duration_s"] = obj.green_duration_s
+        base["cycle_duration_s"] = obj.factor_snapshot.get("cycle_duration_s")
     else:
         base["recommended_speed_kmh"] = obj.recommended_kmh
         base["applied_speed_kmh"]     = obj.applied_kmh

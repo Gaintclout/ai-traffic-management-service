@@ -527,6 +527,9 @@ const state = {
   cycle: 0,
   incidentCount: 0,
   emergency: false,
+  activeEmergency: null,
+  activeIncident: null,
+  priorityCooldown: null,
   currentPhase: 0,
   phaseTimer: 0,
   phaseDuration: [30,20,25,15],
@@ -611,13 +614,15 @@ function initUnilaneCharts(){
 function renderPhases(){
   const g = document.getElementById('phases-grid');
   g.innerHTML = '';
+  const emergencyLane = state.activeEmergency?.lane;
+  const incidentLane = state.activeIncident?.lane;
   DIRS.forEach((d,i)=>{
-    const isGreen = (i === state.currentPhase) && !state.emergency;
-    const isAmber = state.emergency && d==='ALL';
+    const isGreen = (i === state.currentPhase) && (!state.emergency || d === emergencyLane);
     const cls = isGreen ? 'active-green' : '';
-    const r = isGreen ? 'red-on' : '';
-    const am = !isGreen ? '' : '';
-    const gr = isGreen ? 'green-on' : '';
+    const laneDetail =
+      d === emergencyLane ? `${state.activeEmergency.vehicle} PRIORITY` :
+      d === incidentLane ? `${state.activeIncident.severity.toUpperCase()} INCIDENT` :
+      'PCU';
     g.innerHTML += `
       <div class="phase-box ${cls}">
         <div class="dir">${d}</div>
@@ -627,7 +632,7 @@ function renderPhases(){
           <div class="tl-dot ${isGreen?'green-on':''}"></div>
         </div>
         <div class="phase-pcu">${Math.round(state.lanes[d].pcu)}</div>
-        <div class="phase-dir-label">PCU</div>
+        <div class="phase-dir-label">${laneDetail}</div>
       </div>
     `;
   });
@@ -644,17 +649,25 @@ function tick(){
 }
 
 function tickJunction(){
+  const emergencyLane = state.activeEmergency?.lane;
+  const incidentLane = state.activeIncident?.lane;
+
+  if(state.activeEmergency){
+    state.currentPhase = DIRS.indexOf(emergencyLane);
+    state.phaseTimer = Math.max(state.phaseTimer, 4);
+  }
+
   // Decrement phase timer, advance if needed
   state.phaseTimer--;
-  if(state.phaseTimer <= 0){
+  if(state.phaseTimer <= 0 && !state.activeEmergency){
     // Pick next phase: lane with highest PCU
-    const pcus = DIRS.map(d => state.lanes[d].pcu);
-    state.currentPhase = pcus.indexOf(Math.max(...pcus));
+    state.currentPhase = pickNextPhaseIndex();
     // Duration proportional to PCU (10-45s range)
-    const maxPcu = Math.max(...pcus);
+    const maxPcu = Math.max(...DIRS.map(d => state.lanes[d].pcu));
     state.phaseDuration[state.currentPhase] = Math.round(10 + (maxPcu/200)*35);
     state.phaseTimer = state.phaseDuration[state.currentPhase];
     state.cycle++;
+    recordServedLane(DIRS[state.currentPhase]);
     document.getElementById('cycle-sub').textContent = `Cycle #${state.cycle} — PCU-based`;
   }
 
@@ -662,28 +675,30 @@ function tickJunction(){
   DIRS.forEach(d => {
     const prev = state.lanes[d].counts;
     const isGreen = state.currentPhase === DIRS.indexOf(d);
+    const isEmergencyLane = emergencyLane === d;
+    const isIncidentLane = incidentLane === d;
     const arrivals = {
-      '2w': randInt(0,3),
-      '3w': randInt(0,2),
-      'car': randInt(0,2),
-      'hcv': randInt(0,1),
+      '2w': randInt(isIncidentLane ? 2 : 0, isIncidentLane ? 5 : 3),
+      '3w': randInt(0, isIncidentLane ? 3 : 2),
+      'car': randInt(isIncidentLane ? 1 : 0, isIncidentLane ? 4 : 2),
+      'hcv': randInt(0, isIncidentLane ? 2 : 1),
     };
-    const dischargeBase = isGreen ? 0.9 : 0.08;
+    const dischargeBase = isEmergencyLane ? 0.82 : isGreen ? 0.58 : isIncidentLane ? 0.02 : 0.08;
 
     VEHICLE_KEYS.forEach(k => {
       const queued = prev[k];
       const incoming = arrivals[k];
       const discharge = Math.min(
         queued + incoming,
-        Math.round(queued * dischargeBase + incoming * (isGreen ? 1.2 : 0))
+        Math.round(queued * dischargeBase + incoming * ((isGreen || isEmergencyLane) ? 0.6 : 0))
       );
       prev[k] = Math.max(0, queued + incoming - discharge);
     });
 
-    if(isGreen){
-      prev['2w'] = Math.min(prev['2w'], randInt(0,2));
-      prev['3w'] = Math.min(prev['3w'], randInt(0,1));
-      prev['car'] = Math.min(prev['car'], randInt(0,1));
+    if(isEmergencyLane || isGreen){
+      prev['2w'] = Math.min(prev['2w'], randInt(2,4));
+      prev['3w'] = Math.min(prev['3w'], randInt(0,2));
+      prev['car'] = Math.min(prev['car'], randInt(1,2));
       prev['hcv'] = Math.min(prev['hcv'], randInt(0,1));
     }
 
@@ -736,7 +751,15 @@ function tickJunction(){
   const circumf = 251.2;
   document.getElementById('ring-fill').style.strokeDashoffset = circumf*(1-frac);
   document.getElementById('ring-num').textContent = state.phaseTimer;
-  document.getElementById('ring-phase-lbl').textContent = DIRS[state.currentPhase]+' GREEN';
+  document.getElementById('ring-phase-lbl').textContent =
+    DIRS[state.currentPhase] + (state.priorityCooldown ? ' GREEN • FAIRNESS HOLD' : ' GREEN');
+
+  if(state.activeIncident){
+    state.activeIncident.ttl--;
+    if(state.activeIncident.ttl <= 0){
+      state.activeIncident = null;
+    }
+  }
 }
 
 function tickUnilane(){
@@ -792,6 +815,36 @@ function tickUnilane(){
 function randInt(min,max){ return Math.floor(Math.random()*(max-min+1))+min; }
 function pushHistory(arr, val){ arr.push(val); if(arr.length>MAX_POINTS) arr.shift(); }
 function pushChartData(dest, src){ dest.length=0; dest.push(...src); while(dest.length<MAX_POINTS) dest.unshift(null); }
+function randMs(minMs,maxMs){ return randInt(minMs, maxMs); }
+
+function beginPriorityCooldown(lane){
+  if(!lane) return;
+  state.priorityCooldown = { lane, served: new Set() };
+}
+
+function recordServedLane(lane){
+  if(!state.priorityCooldown || !lane) return;
+  if(lane !== state.priorityCooldown.lane){
+    state.priorityCooldown.served.add(lane);
+  }
+  if(state.priorityCooldown.served.size >= DIRS.length - 1){
+    state.priorityCooldown = null;
+  }
+}
+
+function pickNextPhaseIndex(){
+  const cooldownLane = state.priorityCooldown?.lane;
+  const ordered = DIRS
+    .map((dir, idx) => ({ dir, idx, pcu: state.lanes[dir].pcu }))
+    .sort((a,b) => b.pcu - a.pcu);
+
+  if(cooldownLane){
+    const eligible = ordered.find(item => item.dir !== cooldownLane);
+    if(eligible) return eligible.idx;
+  }
+
+  return ordered[0]?.idx ?? 0;
+}
 
 function updateClock(){
   const now = new Date();
@@ -812,18 +865,20 @@ function updateEndpointStatus(){
 // ─────────────────────────────────────────────────────────────
 //  INCIDENTS
 // ─────────────────────────────────────────────────────────────
-function addIncident(type, msg){
+function addIncident(type, detail){
   state.incidentCount++;
   const feed = document.getElementById('incident-feed');
   const now = new Date().toLocaleTimeString('en-IN',{hour12:false});
   const iconMap = { emergency:'!', accident:'⚠', info:'i' };
+  const laneText = detail.lane ? `${detail.lane} lane • ${detail.signal}` : (mode==='junction' ? 'Junction feed' : 'Segment 2');
+  const subText = detail.meta ? ` • ${detail.meta}` : '';
   const el = document.createElement('div');
   el.className = 'incident-item';
   el.innerHTML = `
     <div class="inc-icon ${type}">${iconMap[type]}</div>
     <div class="inc-body">
-      <div class="inc-title">${msg}</div>
-      <div class="inc-time">${now} — ${mode==='junction'?DIRS[Math.floor(Math.random()*4)]+' lane':'Segment 2'}</div>
+      <div class="inc-title">${detail.message}</div>
+      <div class="inc-time">${now} — ${laneText}${subText}</div>
     </div>
   `;
   if(feed.firstChild && feed.firstChild.style){ feed.firstChild.style.animation=''; }
@@ -836,21 +891,67 @@ function addIncident(type, msg){
 }
 
 function triggerIncident(){
-  const msgs = [
-    'Road encroachment detected — vendor blocking lane',
-    'Vehicle stopped in junction — possible breakdown',
-    'Abnormal density spike — possible accident',
-    'Speed anomaly detected — vehicle contra-flow',
+  const lane = DIRS[randInt(0, DIRS.length-1)];
+  const signal = `${lane} signal`;
+  const details = [
+    'Multi-vehicle collision blocking the stop line',
+    'Broken-down vehicle obstructing the approach',
+    'Road debris forcing one lane closure',
+    'Wrong-way vehicle reported near the junction mouth',
   ];
-  addIncident('accident', msgs[randInt(0,msgs.length-1)]);
+  const detail = details[randInt(0,details.length-1)];
+  state.activeIncident = { lane, signal, severity:'critical', ttl: 9 };
+  state.lanes[lane].counts['car'] += randInt(4,7);
+  state.lanes[lane].counts['hcv'] += randInt(1,2);
+  const msgs = [
+    `Critical incident on ${lane} lane — ${detail}`,
+  ];
+  addIncident('accident', {
+    message: msgs[0],
+    lane,
+    signal,
+    meta: 'Severity: critical • Signal held/red-protected'
+  });
+  renderPhases();
 }
 
 function triggerEmergency(){
+  const lane = DIRS[randInt(0, DIRS.length-1)];
+  const signal = `${lane} signal`;
+  const vehicles = ['Ambulance','Fire Truck','Police Escort'];
+  const vehicle = vehicles[randInt(0,vehicles.length-1)];
   state.emergency = true;
-  addIncident('emergency','🚨 EMERGENCY VEHICLE DETECTED — Hard override active — All green');
-  // Flash all lanes green briefly
+  state.activeEmergency = { lane, signal, vehicle, ttl: 8 };
+  state.currentPhase = DIRS.indexOf(lane);
+  addIncident('emergency', {
+    message: `${vehicle} detected on ${lane} lane — priority green requested`,
+    lane,
+    signal,
+    meta: `${vehicle} ETA: ${randInt(8,18)}s • Emergency preemption active`
+  });
   renderPhases();
-  setTimeout(()=>{ state.emergency=false; renderPhases(); }, 5000);
+  setTimeout(()=>{
+    state.emergency=false;
+    state.activeEmergency=null;
+    beginPriorityCooldown(lane);
+    renderPhases();
+  }, 8000);
+}
+
+function scheduleRandomIncident(){
+  const delay = randMs(5 * 60 * 1000, 8 * 60 * 1000);
+  setTimeout(() => {
+    if(mode === 'junction' && Math.random() < 0.9) triggerIncident();
+    scheduleRandomIncident();
+  }, delay);
+}
+
+function scheduleRandomEmergency(){
+  const delay = randMs(60 * 1000, 2 * 60 * 1000);
+  setTimeout(() => {
+    if(mode === 'junction' && !state.activeEmergency && Math.random() < 0.95) triggerEmergency();
+    scheduleRandomEmergency();
+  }, delay);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -931,11 +1032,10 @@ updateClock();
 setTimeout(()=>addIncident('info','System started — AI decision engine active'),800);
 setTimeout(()=>addIncident('info','YOLOv8 model loaded — vehicle detection active'),3000);
 
-setInterval(tick, 2000);
+setInterval(tick, 1000);
 setInterval(fetchWeather, 60000);
-
-// Auto-simulate occasional incidents
-setInterval(()=>{ if(Math.random()<0.08) triggerIncident(); }, 15000);
+scheduleRandomIncident();
+scheduleRandomEmergency();
 </script>
 </body>
 </html>
