@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     YOLO_MODEL_PATH: str = "yolov8n.pt"
     ML_CONFIDENCE_THRESHOLD: float = 0.45
     ML_DEVICE: str = "cpu"
+    ML_USE_DECISION_MODEL: bool = True
+    ML_DECISION_MODEL_PATH: str = "artifacts/decision_model.joblib"
 
     # Celery
     REDIS_URL: str = "redis://localhost:6379/0"

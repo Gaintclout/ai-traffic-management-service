@@ -19,6 +19,9 @@ import structlog
 
 from models.traffic import SignalDecision, SpeedDecision, RoadConfig, Junction
 from schemas.traffic import TriggerReason
+from core.config import settings
+from ml.decision_model import get_decision_model
+from services.weather import weather_service
 
 logger = structlog.get_logger()
 
@@ -157,14 +160,25 @@ async def get_road_config(db: AsyncSession, junction_id: str) -> Optional[dict]:
     return dict(row._mapping) if row else None
 
 
-def _lane_green_duration(lane_pcu: float, is_bottleneck: bool) -> int:
+def _lane_green_duration(
+    lane_pcu: float,
+    is_bottleneck: bool,
+    wait_seconds: int = 30,
+    ml_score: float = 0.0,
+) -> int:
     duration = int(min(max(BASE_GREEN_S * (lane_pcu / 20.0), MIN_GREEN_S), MAX_GREEN_S))
+    duration += min(wait_seconds // 45, 10)
+    duration += min(int(ml_score * 12), 12)
     if is_bottleneck:
         duration = min(duration + 20, MAX_GREEN_S)
-    return duration
+    return min(duration, MAX_GREEN_S)
 
 
-def _build_cycle_plan(lanes: list[dict], bottlenecks: list[str]) -> dict:
+def _build_cycle_plan(
+    lanes: list[dict],
+    bottlenecks: list[str],
+    lane_scores: Optional[dict[str, float]] = None,
+) -> dict:
     lane_timings: dict[str, dict] = {}
     total_cycle_s = 0
 
@@ -172,10 +186,16 @@ def _build_cycle_plan(lanes: list[dict], bottlenecks: list[str]) -> dict:
         direction = str(lane["lane_direction"])
         lane_pcu = float(lane["lane_pcu"] or 0)
         wait_s = int(float(lane.get("wait_seconds") or 30))
-        green_s = _lane_green_duration(lane_pcu, direction in bottlenecks)
+        green_s = _lane_green_duration(
+            lane_pcu,
+            direction in bottlenecks,
+            wait_seconds=wait_s,
+            ml_score=float((lane_scores or {}).get(direction, 0.0)),
+        )
         lane_timings[direction] = {
             "queue_pcu": round(lane_pcu, 2),
             "wait_seconds": wait_s,
+            "ml_score": round(float((lane_scores or {}).get(direction, 0.0)), 4),
             "green_duration_s": green_s,
             "yellow_duration_s": YELLOW_DURATION_S,
             "red_duration_s": 0,
@@ -189,6 +209,20 @@ def _build_cycle_plan(lanes: list[dict], bottlenecks: list[str]) -> dict:
         "cycle_duration_s": total_cycle_s,
         "lane_timings": lane_timings,
     }
+
+
+async def get_junction_context(db: AsyncSession, junction_id: str) -> Optional[dict]:
+    result = await db.execute(
+        text("""
+            SELECT lat, lng
+            FROM junctions
+            WHERE id = :jid
+            LIMIT 1
+        """),
+        {"jid": junction_id}
+    )
+    row = result.fetchone()
+    return dict(row._mapping) if row else None
 
 
 # ── Junction decision ─────────────────────────────────────
@@ -231,6 +265,12 @@ async def compute_signal_decision(db: AsyncSession, junction_id: str) -> dict:
     lanes       = await get_lane_pcu(db, junction_id)
     bottlenecks = await check_bottleneck(db, junction_id)
     incidents   = await get_active_incidents(db, junction_id)
+    junction_ctx = await get_junction_context(db, junction_id)
+    weather = (
+        await weather_service.get_conditions(junction_ctx["lat"], junction_ctx["lng"])
+        if junction_ctx and junction_ctx.get("lat") is not None and junction_ctx.get("lng") is not None
+        else {"category": "clear", "speed_factor": 1.0}
+    )
 
     has_critical_incident = any(
         i["severity"] in ("high", "critical") for i in incidents
@@ -265,13 +305,47 @@ async def compute_signal_decision(db: AsyncSession, junction_id: str) -> dict:
         return _decision_result(decision, "junction")
 
     # Step 4: PCU-based phase selection
-    cycle_plan = _build_cycle_plan(lanes, bottlenecks)
+    lane_scores: dict[str, float] = {}
+    lane_features: dict[str, dict] = {}
+    if settings.ML_USE_DECISION_MODEL:
+        decision_model = get_decision_model()
+        weather_risk = 1.0 - float(weather.get("speed_factor", 1.0))
+        incident_pressure = min(len(incidents) / 3.0, 1.0)
+        for lane in lanes:
+            direction = str(lane["lane_direction"])
+            features = {
+                "queue_pcu": float(lane["lane_pcu"] or 0.0),
+                "wait_seconds": float(lane.get("wait_seconds") or 30.0),
+                "avg_speed_kmh": float(lane.get("avg_speed_kmh") or 0.0),
+                "congestion": float(lane.get("congestion") or 0.0),
+                "is_bottleneck": 1.0 if direction in bottlenecks else 0.0,
+                "weather_risk": weather_risk,
+                "incident_pressure": incident_pressure,
+            }
+            lane_features[direction] = features
+            lane_scores[direction] = decision_model.score_lane(features)
+
+        lanes = sorted(
+            lanes,
+            key=lambda lane: (
+                lane_scores.get(str(lane["lane_direction"]), 0.0),
+                float(lane["lane_pcu"] or 0.0),
+                float(lane.get("wait_seconds") or 0.0),
+            ),
+            reverse=True,
+        )
+
+    cycle_plan = _build_cycle_plan(lanes, bottlenecks, lane_scores=lane_scores)
     snapshot = {
         l["lane_direction"]: float(l["lane_pcu"]) for l in lanes
     }
     snapshot["lane_wait_seconds"] = {
         l["lane_direction"]: int(float(l.get("wait_seconds") or 30)) for l in lanes
     }
+    snapshot["decision_mode"] = "ml_scored" if settings.ML_USE_DECISION_MODEL else "rule_based"
+    snapshot["lane_ml_scores"] = {k: round(v, 4) for k, v in lane_scores.items()}
+    snapshot["lane_features"] = lane_features
+    snapshot["weather"] = weather
     snapshot["lane_timings"] = cycle_plan["lane_timings"]
     snapshot["cycle_duration_s"] = cycle_plan["cycle_duration_s"]
 
